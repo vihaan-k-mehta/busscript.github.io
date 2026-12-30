@@ -132,14 +132,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
     <section aria-labelledby="h-limits">
       <h2 id="h-limits">What it is not yet</h2>
       <ul class="limits">
-        <li>Windows only. Nothing has been tried on other systems.</li>
+        <li>The download is for Windows only. The code's tests also pass on Linux (Ubuntu 24.04 under WSL), but it has not been tried on a Linux desktop.</li>
         <li>Only the virtual bus has been tested. Real adapters should work through python-can but have not been tried here.</li>
-        <li>Logs are tested with files Busscript wrote itself, not with files exported by other tools.</li>
-        <li>CAN and CAN FD only: no LIN, J1939 decoding, diagnostics or FlexRay.</li>
-        <li>Scripts are a small set of commands (send, wait, repeat, log and a few more), not a full programming language. For more, use REST or MCP from any language.</li>
-        <li>MF4 files must contain recorded CAN frames. Files that hold only already-decoded signals are not supported, and MF4 was tested with files Busscript wrote, not with files from loggers.</li>
-        <li>The plot uses one shared vertical axis; there are no measurement cursors yet.</li>
-        <li>Cyclic transmit timing has not been measured on Windows. Do not treat it as hard real-time.</li>
+        <li>Most log tests use files Busscript wrote itself, so a file exported by another tool may still be read wrongly.</li>
+        <li>CAN and CAN FD only: no LIN or FlexRay.</li>
+        <li>Scripts are a small set of commands (send, wait, repeat, on, gateway, log and a few more), not a full programming language. For more, use REST or MCP from any language.</li>
+        <li>MF4 files must contain recorded CAN frames. Files that hold only already-decoded signals are not supported, and MF4 reading is tested with files Busscript wrote and two recordings from one kind of logger (CANedge), no others.</li>
+        <li>The plot gives up to four signals their own axis; there are no measurement cursors yet.</li>
+        <li>Cyclic transmit timing has been measured only on the virtual bus of one Windows PC, not on hardware. Do not treat it as hard real-time.</li>
       </ul>
     </section>
 

@@ -52,6 +52,7 @@ class Bus:
         self._watched: set[str] = set()
         self._history: dict[str, deque] = {}
         self._subs: list[Callable[[Frame], None]] = []
+        self._taps: list[Callable[[Frame], None]] = []   # subscribers that see filtered frames too
         self.running = False
         self._t0 = 0.0
         self._t0_wall = 0.0
@@ -178,14 +179,16 @@ class Bus:
         return not pass_rules or any(r.matches(f) for r in pass_rules)
 
     # ------------------------------------------------------------ subscribers
-    def subscribe(self, cb: Callable[[Frame], None]) -> Callable[[], None]:
+    def subscribe(self, cb: Callable[[Frame], None], filtered: bool = True) -> Callable[[], None]:
+        """Call cb with each new frame. filtered=False also gets the frames the view filters hide."""
+        subs = self._subs if filtered else self._taps
         with self._lock:
-            self._subs.append(cb)
+            subs.append(cb)
 
         def unsubscribe():
             with self._lock:
-                if cb in self._subs:
-                    self._subs.remove(cb)
+                if cb in subs:
+                    subs.remove(cb)
         return unsubscribe
 
     # ------------------------------------------------------------ measurement
@@ -307,12 +310,14 @@ class Bus:
             self._record_history(f, m)
         if self._writer is not None:
             self._write_log(f)
+        listeners = list(self._taps)
         if self._subs and self.passes_filters(f):
-            for cb in list(self._subs):
-                try:
-                    cb(f)
-                except Exception:
-                    pass
+            listeners += self._subs
+        for cb in listeners:
+            try:
+                cb(f)
+            except Exception:
+                pass
 
     def _note_peaks(self, f: Frame, m) -> None:
         """Remember the lowest and highest value of every signal, so a very short spike is not missed between screen updates."""
@@ -517,7 +522,11 @@ class Bus:
                 nxt += period
                 delay = nxt - time.perf_counter()
                 if delay > 0:
-                    ev.wait(delay)
+                    # On Windows Event.wait wakes on a 15.6 ms tick. time.sleep is far finer, so it does the last stretch.
+                    if delay > 0.03:
+                        ev.wait(delay - 0.03)
+                    if not ev.is_set():
+                        time.sleep(max(0.0, nxt - time.perf_counter()))
                 else:
                     nxt = time.perf_counter()  # fell behind: do not burst to catch up
 

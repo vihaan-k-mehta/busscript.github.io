@@ -4,7 +4,9 @@ A local CAN bus tool you can script: REST and an MCP server alongside a live UI.
 
 ## Run it
 
-Busscript is for **Windows**. You need **Python 3.11 or newer** from python.org (tick "Add python.exe to PATH"). Tested on Windows 11 with Python 3.12.
+The download and `start.bat` are for **Windows**. You need **Python 3.11 or newer** from python.org (tick "Add python.exe to PATH"). Tested on Windows 11 with Python 3.12.
+
+**Linux, from source:** `python3 -m venv .venv`, then `.venv/bin/pip install -r requirements.txt`, then `.venv/bin/python -m core --no-browser`, and open the link it prints. The tests pass and the app starts on Ubuntu 24.04 under WSL. It has not been tried on a Linux desktop or with a CAN adapter on Linux.
 
 **Easiest:** download `Busscript.exe` from the website and double-click it. No Python needed. Windows may warn that the publisher is unknown because the program is not code-signed (More info, then Run anyway).
 
@@ -26,7 +28,7 @@ The first run downloads about 150 MB of libraries, mostly the ones that read MF4
 
 Press **Open file** (or drag a file onto the window). Busscript opens MF4 (MDF4), ASC, BLF, candump `.log`, PEAK `.trc`, CSV and SQLite logs, and database files (DBC, KCD, SYM, ARXML, CDD). Drop a DBC in as well and every signal in the recording gets its name. In the file view you can filter by message, jump to a time, and plot a signal across the whole recording. Try the included samples in `samples/` (`demo_drive.mf4`, `.asc`, `.blf`, with `demo.dbc`). Pressing Start closes the file and goes back to live data.
 
-MF4 files must contain recorded CAN frames. Files that hold only already-decoded signals are not supported. MF4 was tested with files Busscript itself wrote, not with files from other loggers. Recordings are loaded into memory, up to one million frames.
+MF4 files must contain recorded CAN frames. Files that hold only already-decoded signals are not supported. MF4 reading is tested with files Busscript wrote and with two recordings from a CSS Electronics CANedge logger (`tests/data/canedge`). Files from other loggers have not been tried. Recordings are loaded into memory, up to one million frames.
 
 ## Check my setup and diagnostics
 
@@ -49,7 +51,7 @@ end
 print Done
 ```
 
-Commands: `send`, `sendraw`, `wait`, `wait until`, `repeat`, `every`, `wave` (a signal that rises and falls by itself), `log start` / `log stop`, `print`, `start`, `stop`. Mistakes are explained with their line number. Scripts cannot run arbitrary code, they obey the same listen-only rule as everything else, and stop on their own after 30 minutes.
+Commands: `send`, `sendraw`, `wait`, `wait until`, `repeat`, `every`, `wave` (a signal that rises and falls by itself), `on <Message>` (runs a block each time that message arrives), `gateway` (passes frames from one channel to another), `log start` / `log stop`, `print`, `start`, `stop`. Mistakes are explained with their line number. Scripts cannot run arbitrary code, they obey the same listen-only rule as everything else, and stop on their own after 30 minutes.
 
 Panes are movable and optional too. Drag a pane by its title like a browser tab: a small tab follows the pointer, drop it on another pane to swap places, or let go outside the window (or press the pop-out button) to open it in a window of its own. Panes in their own windows share the live data, hex setting and graph choices, and come back when you close them, press Bring back in View, or press Reset layout. Closing the main window closes them all. You can also focus a pane's move button and press an arrow key, press the X to hide it, the arrows button to enlarge it, and use **View** in the toolbar to show or hide any pane. Reset layout puts everything back.
 

@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from core.bus import Bus, BusError
@@ -26,7 +28,8 @@ def test_paths_must_stay_in_data_dir(parts, tmp_path):
     with pytest.raises(BusError):
         policy.resolve("../outside.asc", must_exist=False)
     with pytest.raises(BusError):
-        policy.resolve("C:/Windows/win.ini", must_exist=False)
+        # an absolute path outside, written the way this system writes one
+        policy.resolve("C:/Windows/win.ini" if sys.platform == "win32" else "/etc/hostname", must_exist=False)
     assert policy.resolve("logs/a.asc", must_exist=False).parent.name == "logs"
 
 

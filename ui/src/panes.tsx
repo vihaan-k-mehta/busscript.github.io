@@ -160,6 +160,7 @@ export function DataPane({ running, plotted, onPlot, fileKey }: { running: boole
 
 /* ---------------------------------------------------------------- Graphic */
 function css(name: string) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+const MAX_AXES = 4;   // more than this leaves no room for the graph itself
 
 export function GraphicPane({ plotted, onPlot, fileKey }: { plotted: string[]; onPlot: (name: string, on: boolean) => void; fileKey?: string }) {
   const el = useRef<HTMLDivElement>(null);
@@ -199,12 +200,20 @@ export function GraphicPane({ plotted, onPlot, fileKey }: { plotted: string[]; o
     if (!el.current) return;
     plot.current?.destroy();
     const axis = css("--color-text-muted"), grid = css("--color-border");
+    // Each signal has its own vertical scale, so a small value is not flattened by a large one.
+    // Its axis carries its colour and name, on the left and right in turn.
+    const shown = plotted.map((n, i) => ({ n, i })).filter(({ n }) => !hidden.includes(n)).slice(0, MAX_AXES);
+    const yAxes: uPlot.Axis[] = shown.map(({ n, i }, k) => ({
+      scale: `y${i}`, side: k % 2 === 0 ? 3 : 1, stroke: colors[i % 6], size: 52,
+      label: n.slice(n.indexOf(".") + 1), labelSize: 18,
+      grid: { show: k === 0, stroke: grid }, ticks: { stroke: grid },
+    }));
     const opts: uPlot.Options = {
       width: el.current.clientWidth || 300, height: el.current.clientHeight || 200,
       legend: { show: false }, cursor: { drag: { x: true, y: false } },
       scales: { x: { time: false } },
-      axes: [{ stroke: axis, grid: { stroke: grid } }, { stroke: axis, grid: { stroke: grid }, size: 60 }],
-      series: [{}, ...plotted.map((n, i) => ({ label: n, stroke: colors[i % 6], dash: dashes[i % 6], width: 1.5, show: !hidden.includes(n), spanGaps: true }))],
+      axes: [{ stroke: axis, grid: { stroke: grid } }, ...yAxes],
+      series: [{}, ...plotted.map((n, i) => ({ label: n, scale: `y${i}`, stroke: colors[i % 6], dash: dashes[i % 6], width: 1.5, show: !hidden.includes(n), spanGaps: true }))],
     };
     plot.current = new uPlot(opts, [[], ...plotted.map(() => [])] as uPlot.AlignedData, el.current);
     const ro = new ResizeObserver(() => el.current && plot.current?.setSize({ width: el.current.clientWidth, height: el.current.clientHeight }));
@@ -225,7 +234,7 @@ export function GraphicPane({ plotted, onPlot, fileKey }: { plotted: string[]; o
         {all.map((n) => <option key={n} value={n}>{n}</option>)}
       </select>
       <button className="tb" aria-pressed={paused} onClick={() => setPaused(!paused)}>{paused ? <Play size={14} /> : <Pause size={14} />}<span>{paused ? "Resume" : "Pause"}</span></button>
-      <span className="muted" style={{ marginLeft: "auto" }}>{fileMode ? "whole recording · " : ""}drag to zoom · double-click to reset</span>
+      <span className="muted" style={{ marginLeft: "auto" }}>{fileMode ? "whole recording · " : ""}{plotted.length - hidden.length > MAX_AXES ? `axes for the first ${MAX_AXES} signals · ` : ""}drag to zoom · double-click to reset</span>
     </>
   );
   return (

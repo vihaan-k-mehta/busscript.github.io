@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from core.bus import Bus, BusError
-from core.models import ChannelConfig
+from core.models import ChannelConfig, FilterRule
 from core.script import TEMPLATES, ScriptError, ScriptLibrary, ScriptRunner, parse
 from core.server import create_app
 from core.store import Store
@@ -430,4 +430,152 @@ def test_wave_needs_a_transmit_channel(tmp_path):
         st = wait_done(r)
         assert not st["ok"] and "listen-only" in (st["error"] or "").lower()
     finally:
+        b.stop()
+
+
+# ------------------------------------------------------------------ reacting to what arrives
+def two_channels(tmp_path, listen=(False, False), same=False):
+    b, chans = Bus(), []
+    for i, listen_only in enumerate(listen, 1):
+        chans.append(chans[0] if same and chans else f"g{uuid.uuid4().hex[:6]}")
+        b.set_channel(ChannelConfig(name=f"can{i}", interface="virtual", channel=chans[-1], listen_only=listen_only))
+    b.load_database("can1", DBC)
+    b.start()
+    return b, [can.Bus(interface="virtual", channel=c) for c in chans], ScriptRunner(b, tmp_path)
+
+
+def heard(peer, wait=0.5):
+    got = []
+    while (m := peer.recv(wait)) is not None:
+        got.append(m)
+    return got
+
+
+def speed_frame():
+    return can.Message(arbitration_id=512, data=bytes(8), is_extended_id=False)
+
+
+@pytest.mark.parametrize("text,fragment", [
+    ("on for 2s\nend", "Write it like: on"),
+    ("on VehicleSpeed 2s\nend", "Write it like: on"),
+    ("on VehicleSpeed for 2s", "never closed"),
+    ("gateway can1 can2", "Write it like: gateway"),
+    ("gateway can1 can1 for 2s", "two different channels"),
+])
+def test_on_and_gateway_mistakes_are_explained(text, fragment):
+    with pytest.raises(ScriptError, match=fragment):
+        parse(text)
+
+
+def test_on_message_runs_the_block_once_per_frame(tmp_path):
+    b, peers, r = two_channels(tmp_path)
+    try:
+        r.start("on VehicleSpeed for 1s\n  sendraw 0x700 01 on can1\nend")
+        time.sleep(0.2)
+        for _ in range(3):
+            peers[0].send(speed_frame())
+        peers[0].send(can.Message(arbitration_id=0x123, data=[0], is_extended_id=False))   # another message: ignored
+        assert len([m for m in heard(peers[0]) if m.arbitration_id == 0x700]) == 3
+        s = wait_done(r)
+        assert s["ok"], s["error"]
+        assert any("ran 3 times" in t for t in texts(s))
+        assert not any("still waiting" in t for t in texts(s))
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_on_message_ignores_what_the_script_sends_itself(tmp_path):
+    b, peers, r = two_channels(tmp_path)
+    try:
+        r.start("on VehicleSpeed for 0.5s\n  send VehicleSpeed Speed=1\nend")
+        time.sleep(0.1)
+        peers[0].send(speed_frame())
+        s = wait_done(r)
+        assert s["ok"] and any("ran 1 time." in t for t in texts(s))
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_on_message_warns_when_the_block_cannot_keep_up(tmp_path):
+    b, peers, r = two_channels(tmp_path)
+    try:
+        r.start("on VehicleSpeed for 0.5s\n  wait 1s\nend")
+        time.sleep(0.2)
+        for _ in range(3):
+            peers[0].send(speed_frame())
+        s = wait_done(r)
+        assert s["ok"] and any("2 frames still waiting" in t for t in texts(s))
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_on_message_with_an_unknown_name_says_so(tmp_path):
+    b, peers, r = two_channels(tmp_path)
+    try:
+        r.start("on Nope for 1s\nend")
+        assert "No database has a message called 'Nope'" in wait_done(r)["error"]
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_on_message_can_be_stopped(tmp_path):
+    b, peers, r = two_channels(tmp_path)
+    try:
+        r.start("on VehicleSpeed for 60s\nend")
+        time.sleep(0.2)
+        assert r.stop()["stopped"]
+        assert not b._taps
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_gateway_passes_frames_on_unchanged_even_when_a_view_filter_hides_them(tmp_path):
+    b, peers, r = two_channels(tmp_path)
+    b.set_filter(FilterRule(id="hide", mode="stop", id_from=0, id_to=0x7FF))
+    try:
+        r.start("gateway can1 can2 for 1s")
+        time.sleep(0.2)
+        sent = [(0x123, b"\x01", False), (0x1ABCDE, b"\x02\x03", True), (0x7FF, b"", False)]
+        for can_id, data, ext in sent:
+            peers[0].send(can.Message(arbitration_id=can_id, data=data, is_extended_id=ext))
+        assert [(m.arbitration_id, bytes(m.data), m.is_extended_id) for m in heard(peers[1])] == sent
+        assert wait_done(r)["ok"]
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_gateway_refuses_a_listen_only_target(tmp_path):
+    b, peers, r = two_channels(tmp_path, listen=(False, True))
+    try:
+        r.start("gateway can1 can2 for 1s")
+        s = wait_done(r)
+        assert "listen-only" in s["error"] and s["error_line"] == 1
+        peers[0].send(can.Message(arbitration_id=0x123, data=[1], is_extended_id=False))
+        assert heard(peers[1]) == []
+    finally:
+        for p in peers:
+            p.shutdown()
+        b.stop()
+
+
+def test_gateway_refuses_two_names_for_one_bus(tmp_path):
+    b, peers, r = two_channels(tmp_path, same=True)
+    try:
+        r.start("gateway can1 can2 for 1s")
+        assert "same bus" in wait_done(r)["error"]
+    finally:
+        for p in peers:
+            p.shutdown()
         b.stop()

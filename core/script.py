@@ -8,6 +8,13 @@ A script is a list of steps, one per line, that Busscript carries out for you:
     wait 10s
     log stop
 
+It can also react to what arrives:
+
+    on VehicleSpeed for 10s
+      send EngineData EngineSpeed=900
+    end
+    gateway can1 can2 for 10s
+
 It is deliberately NOT Python: there is no way to run arbitrary code from a script, only the commands below.
 Sending frames obeys the same rules as everywhere else (the channel must not be listen-only).
 """
@@ -26,7 +33,7 @@ from typing import Optional
 
 from .bus import Bus, BusError
 
-COMMANDS = ["start", "stop", "wait", "send", "sendraw", "repeat", "every", "wave", "end", "log", "print"]
+COMMANDS = ["start", "stop", "wait", "send", "sendraw", "repeat", "every", "wave", "on", "gateway", "end", "log", "print"]
 MAX_SECONDS = 1800        # a script is stopped after 30 minutes
 MAX_WAIT = 3600           # one wait, in seconds
 MAX_DEPTH = 4             # nested repeat / every blocks
@@ -34,6 +41,7 @@ MIN_PERIOD = 0.01         # at most 100 loops a second, so a script cannot flood
 MAX_REPEAT = 100_000
 MAX_CHARS = 20_000
 MAX_OUTPUT = 500
+MAX_WAITING = 10_000      # frames kept for 'on' or 'gateway' while the script is busy
 
 DURATION = re.compile(r"^(\d+(?:\.\d+)?)(ms|s|m)$", re.I)
 SIGNAL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$")
@@ -204,11 +212,21 @@ def parse(text: str) -> list[Step]:
             cur.append(Step("wave", n, {"message": msg, "signal": sig, "shape": args[1].lower(), "low": low, "high": high,
                                         "period": _duration(args[5], n), "duration": _duration(args[7], n),
                                         "interval": interval, "channel": ch}))
+        elif cmd == "on":
+            if len(args) != 3 or args[1].lower() != "for" or not IDENT.match(args[0]):
+                raise ScriptError(n, "Write it like: on VehicleSpeed for 10s. End the block with a line that says: end")
+            _open(stack, Step("on", n, {"message": args[0], "duration": _duration(args[2], n)}, []), n)
+        elif cmd == "gateway":
+            if len(args) != 4 or args[2].lower() != "for":
+                raise ScriptError(n, "Write it like: gateway can1 can2 for 10s")
+            if args[0] == args[1]:
+                raise ScriptError(n, "A gateway needs two different channels.")
+            cur.append(Step("gateway", n, {"source": args[0], "target": args[1], "duration": _duration(args[3], n)}))
         elif cmd == "end":
             if args:
                 raise ScriptError(n, "'end' does not take anything after it.")
             if len(stack) == 1:
-                raise ScriptError(n, "This 'end' has nothing to end. Every 'end' closes a 'repeat' or 'every' above it.")
+                raise ScriptError(n, "This 'end' has nothing to end. Every 'end' closes a 'repeat', 'every' or 'on' above it.")
             stack.pop()
         elif cmd == "log":
             if len(args) == 1 and args[0].lower() == "stop":
@@ -399,6 +417,10 @@ class ScriptRunner:
                         self._sleep(nxt - time.monotonic(), s.line)
                 elif k == "wave":
                     self._wave(s)
+                elif k == "on":
+                    self._on(s)
+                elif k == "gateway":
+                    self._gateway(s)
                 elif k == "log_start":
                     path = self.data_dir / "logs" / a["name"]
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -413,6 +435,74 @@ class ScriptRunner:
                     self._say(self._text(a["text"]))
             except BusError as e:
                 raise self._fail(s.line, e) from e
+
+    def _receive(self, s: Step, wanted, handle) -> int:
+        """For the step's duration, call handle(frame) on this thread for each received frame that is wanted."""
+        waiting: deque = deque(maxlen=MAX_WAITING)
+        arrived = threading.Event()
+
+        def take(f):                      # runs on the channel's reader thread: only queue it
+            if f.direction == "rx" and not f.error and wanted(f):
+                waiting.append(f)
+                arrived.set()
+
+        unsubscribe = self.bus.subscribe(take, filtered=False)
+        handled = 0
+        try:
+            end = time.monotonic() + s.args["duration"]
+            while (left := end - time.monotonic()) > 0:
+                self._sleep(0, s.line)    # leaves here on Stop or the time limit
+                if not self.bus.running:
+                    raise ScriptError(s.line, "The measurement is not running. Press Start first, or begin the script with a line that says: start")
+                if waiting:
+                    handle(waiting.popleft())
+                    handled += 1
+                    self.line = s.line
+                    continue
+                arrived.clear()
+                if not waiting:
+                    arrived.wait(min(left, 0.05))
+        finally:
+            unsubscribe()
+        if len(waiting) > 1:    # one can simply have arrived as time ran out; more means the block could not keep up
+            self._say(f"Time was up with {len(waiting)} frames still waiting.", "warn")
+        return handled
+
+    def _on(self, s: Step) -> None:
+        name = s.args["message"]
+        for channel in self.bus.channels:
+            try:
+                self.bus._message_by_name(channel, name)
+                break
+            except BusError:
+                pass
+        else:
+            raise ScriptError(s.line, f"No database has a message called '{name}'. Load one on the Setup tab.")
+        self._say(f"Waiting for {name} messages for {s.args['duration']:g} s.")
+        count = self._receive(s, lambda f: f.name == name, lambda f: self._exec(s.body))
+        self._say(f"Finished listening for {name}: the block ran {count} time{'' if count == 1 else 's'}.")
+
+    def _gateway(self, s: Step) -> None:
+        source = self._channel(s.args["source"], s.line)
+        target = self._channel(s.args["target"], s.line)
+        a, b = self.bus.channels[source], self.bus.channels[target]
+        if b.listen_only:
+            raise ScriptError(s.line, f"Channel '{target}' is listen-only, so nothing can be passed to it. Turn that off in channel settings.")
+        if (a.interface, a.channel) == (b.interface, b.channel):
+            raise ScriptError(s.line, f"'{source}' and '{target}' are the same bus, so every frame would go round for ever.")
+        skipped = 0
+
+        def forward(f):
+            nonlocal skipped
+            if f.dlc != len(f.data):      # a remote frame: it cannot be passed on unchanged
+                skipped += 1
+                return
+            self.bus.send(target, f.can_id, f.data, f.ext, f.fd)
+
+        self._say(f"Passing frames from {source} to {target} for {s.args['duration']:g} s.")
+        count = self._receive(s, lambda f: f.channel == source, forward)
+        sent = count - skipped
+        self._say(f"Gateway finished: passed on {sent} frame{'' if sent == 1 else 's'}." + (f" Remote frames left out: {skipped}." if skipped else ""))
 
     def _wave(self, s: Step) -> None:
         a = s.args
